@@ -1,7 +1,11 @@
 package com.hanyeguguang.worldclock;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
@@ -16,6 +20,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -89,6 +94,7 @@ public class MainActivity extends Activity {
     private String statusText = "";
 
     private SharedPreferences prefs;
+    private String appVersion = "0";
 
     private static class Row {
         TimeZone tz;
@@ -120,7 +126,9 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("worldclock", MODE_PRIVATE);
         selected = Math.min(prefs.getInt("server", 0), SERVERS.length);
+        appVersion = readVersion();
         buildUi();
+        checkUpdate(true);   // 每次打开自动静默检查更新
     }
 
     @Override
@@ -220,7 +228,99 @@ public class MainActivity extends Activity {
         });
         panel.addView(btn);
 
+        Button upd = new Button(this);
+        upd.setText("检查更新(当前 v" + appVersion + ")");
+        upd.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                checkUpdate(false);
+            }
+        });
+        panel.addView(upd);
+
         return panel;
+    }
+
+    // ---------------- 检查更新 ----------------
+
+    private String readVersion() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return v == null ? "0" : v;
+        } catch (Exception e) {
+            return "0";
+        }
+    }
+
+    /** silent=true:自动检查,只有发现(且未被"跳过")的新版本才弹窗;false:手动检查,任何结果都提示。 */
+    private void checkUpdate(final boolean silent) {
+        final String url = UpdateChecker.UPDATE_URL;
+        if (!UpdateChecker.isConfigured(url)) {
+            if (!silent) Toast.makeText(this, "尚未配置更新地址(见 set_update_url.py)", Toast.LENGTH_LONG).show();
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                UpdateChecker.Info info = null;
+                boolean failed = false;
+                try {
+                    info = UpdateChecker.fetch(url);
+                } catch (Exception e) {
+                    failed = true;
+                }
+                final UpdateChecker.Info fi = info;
+                final boolean ff = failed;
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        onUpdateResult(fi, ff, silent);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void onUpdateResult(UpdateChecker.Info info, boolean failed, boolean silent) {
+        if (isFinishing() || isDestroyed()) return;
+        if (failed || info == null) {
+            if (!silent) Toast.makeText(this, "检查更新失败(未联网或更新地址不可用)", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!UpdateChecker.isNewer(info.version, appVersion)) {
+            if (!silent) Toast.makeText(this, "已是最新版本 v" + appVersion, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (silent && info.version.equals(prefs.getString("skip_version", ""))) return;
+        showUpdateDialog(info);
+    }
+
+    private void showUpdateDialog(final UpdateChecker.Info info) {
+        String msg = (info.notes.isEmpty() ? "" : info.notes + "\n\n")
+                + "当前版本 v" + appVersion + ",最新版本 v" + UpdateChecker.display(info.version);
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("发现新版本 v" + UpdateChecker.display(info.version))
+                .setMessage(msg)
+                .setNegativeButton("稍后", null)
+                .setNeutralButton("跳过此版本", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        prefs.edit().putString("skip_version", info.version).apply();
+                    }
+                });
+        if (UpdateChecker.isSafeLink(info.url)) {
+            b.setPositiveButton("前往下载", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int which) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(info.url)));
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "无法打开下载链接", Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+        }
+        b.show();
     }
 
     private View buildRow(String city, String zoneId) {
